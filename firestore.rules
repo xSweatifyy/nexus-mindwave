@@ -1,0 +1,119 @@
+rules_version = '2';
+
+// Mindwave — kompletní Firestore rules.
+// Deploy:  firebase deploy --only firestore:rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() { return request.auth != null; }
+    function userDoc(uid) { return get(/databases/$(database)/documents/users/$(uid)); }
+    function roleOf(uid) { return userDoc(uid).data.role; }
+    function hasRoleSafe(role) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && roleOf(request.auth.uid) == role;
+    }
+    function isCeo()   { return hasRoleSafe('ceo'); }
+    function isAdmin() { return isCeo() || hasRoleSafe('admin'); }
+    function isTeam()  { return isAdmin() || hasRoleSafe('team'); }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if isSignedIn();
+
+      // Self bootstrap = vždy team
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'team';
+
+      // Self update — nesmí měnit roli ani username
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.username == resource.data.username;
+
+      // Admin/CEO
+      allow create, update: if isAdmin()
+        && (request.resource.data.role != 'ceo' || isCeo());
+
+      // Smazání jen CEO, ale chráněný účet itz_andilek nelze smazat NIKDY
+      allow delete: if isCeo() && resource.data.username != 'itz_andilek';
+    }
+
+    // ---------- public site config ----------
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------- contact form messages ----------
+    match /messages/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['name','email','message','createdAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 200
+        && request.resource.data.email is string && request.resource.data.email.size() > 0 && request.resource.data.email.size() <= 320
+        && request.resource.data.message is string && request.resource.data.message.size() > 0 && request.resource.data.message.size() <= 5000;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ---------- team na veřejném webu ----------
+    match /teamMembers/{id} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- portfolio na veřejném webu ----------
+    match /portfolioProjects/{id} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- veřejné služby ----------
+    match /services/{id} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- popup oznámení pro veřejnost ----------
+    match /popups/{id} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ---------- interní team chat ----------
+    match /teamChat/{id} {
+      allow read: if isTeam();
+      allow create: if isTeam()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---------- nástěnka ----------
+    match /board/{id} {
+      allow read: if isTeam();
+      allow create: if isTeam()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 200;
+      allow update, delete: if isAdmin() || (isTeam() && resource.data.uid == request.auth.uid);
+    }
+
+    // ---------- error logs ----------
+    match /errorLogs/{id} {
+      allow create: if isSignedIn()
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 2000;
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    // ---------- default deny ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
